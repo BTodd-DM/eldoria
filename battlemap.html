@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Battle Map — The Wayward Company</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ctext y=%2726%27 font-size=%2726%27%3E%E2%9A%94%EF%B8%8F%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@400;700&family=Cinzel:wght@400;600;700&family=Crimson+Pro:ital,wght@0,300;0,400;0,600;1,300;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="sheet-styles.css">
+<!--
+  Update 76 — Battle Map / session view.
+  One page for play: shared map (grid, tokens, fog, ruler, pings, spell
+  areas), the initiative strip from the combat tracker, and a side panel
+  with a simplified character sheet. Logic lives in battlemap.js.
+-->
+<style>
+:root {
+  --ink: #0d0a06; --parch: #f2e8d0; --parch2: #e8d9b8; --parch3: #d4c49a; --parch4: #c0aa7a;
+  --gold: #9a7a1a; --gold2: #c9a84c; --gold3: #e8c96a;
+  --red: #7a1a1a; --red2: #a02020; --teal: #0d3d30; --teal2: #1a6050;
+  --purple: #2d1a4a; --purple2: #4a2d7a; --border: #a08040; --muted: #5a4820;
+  --panel-w: 340px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body { background: #0a0805; color: var(--parch); font-family: 'Crimson Pro', Georgia, serif; touch-action: none; }
+button, select, input { font-family: inherit; }
+
+/* ---- Top bar ---- */
+#bm-top { position: fixed; top: 0; left: 0; right: 0; z-index: 30; background: rgba(13,10,6,.96); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: .5rem; padding: .35rem .6rem; flex-wrap: wrap; }
+#bm-top .bm-title { font-family: 'Cinzel', serif; color: var(--gold2); font-size: 13px; letter-spacing: 1.5px; white-space: nowrap; }
+#bm-top .bm-scene { color: var(--parch3); font-style: italic; font-size: 13px; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30vw; }
+#bm-top a.bm-back { color: var(--parch3); font-family: 'Cinzel', serif; font-size: 11px; text-decoration: none; letter-spacing: 1px; }
+.bm-tools { display: flex; gap: .25rem; flex-wrap: wrap; align-items: center; }
+.bm-tool { background: transparent; border: 1px solid rgba(160,128,64,.5); color: var(--parch2); border-radius: 3px; padding: .25rem .5rem; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.bm-tool:hover { border-color: var(--gold2); color: var(--gold3); }
+.bm-tool.on { background: var(--gold); color: var(--ink); border-color: var(--gold2); }
+.bm-tool.dm { border-color: rgba(160,32,32,.6); }
+.bm-tool-opts { display: none; gap: .25rem; align-items: center; font-size: 12px; color: var(--parch3); }
+.bm-tool-opts.on { display: flex; }
+.bm-tool-opts select, .bm-tool-opts input { background: #1a140c; color: var(--parch); border: 1px solid var(--muted); border-radius: 2px; padding: .1rem .25rem; font-size: 12px; }
+
+/* ---- Initiative strip ---- */
+#bm-init { position: fixed; left: 0; right: var(--panel-w); z-index: 25; display: none; gap: .3rem; padding: .3rem .5rem; overflow-x: auto; background: rgba(13,10,6,.85); border-bottom: 1px solid rgba(160,128,64,.4); }
+body.panel-closed #bm-init { right: 0; }
+#bm-init.on { display: flex; }
+.bm-init-round { font-family: 'Cinzel', serif; font-size: 11px; color: var(--gold2); align-self: center; white-space: nowrap; padding-right: .3rem; }
+.bm-init-item { display: flex; align-items: center; gap: .3rem; padding: .15rem .45rem .15rem .2rem; border: 1px solid rgba(160,128,64,.35); border-radius: 16px; font-size: 12.5px; white-space: nowrap; cursor: pointer; background: rgba(30,22,12,.9); }
+.bm-init-item.cur { border-color: var(--gold3); box-shadow: 0 0 8px var(--gold2); background: rgba(80,60,20,.9); }
+.bm-init-item.down { opacity: .45; text-decoration: line-through; }
+.bm-init-dot { width: 20px; height: 20px; border-radius: 50%; background-size: cover; background-position: center; flex: none; display: flex; align-items: center; justify-content: center; font-size: 10px; color: #fff; font-weight: 700; }
+.bm-init-num { color: var(--parch4); font-size: 11px; }
+
+/* ---- Map viewport ---- */
+#bm-view { position: fixed; left: 0; right: var(--panel-w); bottom: 0; overflow: hidden; background: #050403; cursor: grab; }
+body.panel-closed #bm-view { right: 0; }
+#bm-view.tool-ruler, #bm-view.tool-area, #bm-view.tool-ping, #bm-view.tool-reveal, #bm-view.tool-hide { cursor: crosshair; }
+.bm-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#bm-img { display: block; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+#bm-under, #bm-over { position: absolute; left: 0; top: 0; pointer-events: none; }
+#bm-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--parch3); font-style: italic; padding: 2rem; pointer-events: none; }
+
+/* ---- Tokens ---- */
+.bm-token { position: absolute; border-radius: 50%; border: 3px solid #e8d9b8; background-size: cover; background-position: center; box-shadow: 0 2px 6px rgba(0,0,0,.7); display: flex; align-items: center; justify-content: center; color: #fff; font-family: 'Cinzel', serif; font-weight: 700; text-shadow: 0 1px 2px #000; user-select: none; touch-action: none; }
+.bm-token.movable { cursor: grab; }
+.bm-token.dragging { cursor: grabbing; opacity: .85; z-index: 5; }
+.bm-token.sel { outline: 3px solid var(--gold3); outline-offset: 2px; }
+.bm-token.turn { box-shadow: 0 0 0 4px rgba(232,201,106,.9), 0 0 22px 6px rgba(232,201,106,.75); }
+.bm-token.hidden-tok { opacity: .45; border-style: dashed; }
+.bm-token.down { filter: grayscale(1) brightness(.6); }
+.bm-token .bm-tname { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 2px; background: rgba(0,0,0,.75); color: var(--parch); font-family: 'Crimson Pro', serif; font-weight: 600; padding: 0 .3em; border-radius: 3px; white-space: nowrap; pointer-events: none; }
+.bm-token .bm-hp { position: absolute; left: 8%; right: 8%; bottom: -3px; height: 12%; min-height: 4px; background: rgba(0,0,0,.7); border-radius: 3px; overflow: hidden; pointer-events: none; }
+.bm-token .bm-hp > i { display: block; height: 100%; background: #3fae5a; }
+.bm-token .bm-hp.bloodied > i { background: #d08a20; }
+.bm-token .bm-hp.low > i { background: #c02828; }
+.bm-token .bm-conds { position: absolute; top: -6%; right: -14%; display: flex; flex-direction: column; flex-wrap: wrap; max-height: 110%; gap: 1px; pointer-events: none; }
+.bm-token .bm-conds span { background: rgba(0,0,0,.75); border-radius: 50%; line-height: 1; padding: 1px; }
+.bm-token .bm-dist { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 4px; background: var(--gold); color: var(--ink); font-family: 'Cinzel', serif; padding: 0 .35em; border-radius: 3px; white-space: nowrap; pointer-events: none; }
+
+/* ---- Side panel ---- */
+#bm-panel { position: fixed; right: 0; bottom: 0; width: var(--panel-w); z-index: 20; background: #120e08; border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+body.panel-closed #bm-panel { display: none; }
+.bm-tabs { display: flex; border-bottom: 1px solid var(--border); flex: none; }
+.bm-tab { flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--parch3); font-family: 'Cinzel', serif; font-size: 11px; letter-spacing: 1px; padding: .5rem .25rem; cursor: pointer; }
+.bm-tab.on { color: var(--gold3); border-bottom-color: var(--gold2); }
+.bm-tab.dm-only { color: #e0a0a0; }
+.bm-pane { display: none; overflow-y: auto; padding: .7rem; flex: 1; font-size: 14px; }
+.bm-pane.on { display: block; }
+.bm-h { font-family: 'Cinzel', serif; color: var(--gold2); font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; margin: .8rem 0 .35rem; border-bottom: 1px solid rgba(160,128,64,.3); padding-bottom: .15rem; }
+.bm-h:first-child { margin-top: 0; }
+.bm-row { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; margin-bottom: .35rem; }
+.bm-note { font-size: 12px; color: var(--parch4); font-style: italic; line-height: 1.4; margin-bottom: .35rem; }
+.bm-btn { background: transparent; border: 1px solid var(--border); color: var(--parch2); border-radius: 3px; padding: .2rem .55rem; font-size: 12.5px; cursor: pointer; }
+.bm-btn:hover { border-color: var(--gold3); color: var(--gold3); }
+.bm-btn.gold { background: var(--gold); color: var(--ink); border-color: var(--gold2); }
+.bm-btn.red { border-color: var(--red2); color: #e0a0a0; }
+.bm-btn.sm { padding: .05rem .4rem; font-size: 12px; }
+.bm-in { background: #1a140c; color: var(--parch); border: 1px solid var(--muted); border-radius: 2px; padding: .2rem .35rem; font-size: 13px; }
+.bm-in.num { width: 4.5em; }
+.bm-stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: .3rem; margin: .4rem 0; }
+.bm-stat { border: 1px solid rgba(160,128,64,.4); border-radius: 3px; text-align: center; padding: .2rem 0; }
+.bm-stat b { display: block; font-size: 17px; color: var(--parch); }
+.bm-stat small { font-family: 'Cinzel', serif; font-size: 9px; color: var(--parch4); letter-spacing: 1px; }
+.bm-chip { display: inline-block; border: 1px solid rgba(160,128,64,.45); border-radius: 12px; padding: 0 .45rem; font-size: 12px; margin: 0 .2rem .25rem 0; cursor: pointer; color: var(--parch3); background: transparent; }
+.bm-chip.on { background: var(--red); color: #fff; border-color: var(--red2); }
+.bm-chip.ro { cursor: default; }
+.bm-pip { display: inline-block; width: 14px; height: 14px; border: 1px solid var(--gold2); border-radius: 50%; margin-right: 3px; cursor: pointer; vertical-align: middle; background: var(--gold2); }
+.bm-pip.used { background: transparent; }
+.bm-list-row { display: flex; justify-content: space-between; align-items: center; gap: .4rem; padding: .2rem 0; border-bottom: 1px dotted rgba(160,128,64,.2); font-size: 13px; }
+.bm-hpbig { font-size: 22px; color: var(--parch); }
+.bm-portrait { width: 52px; height: 52px; border-radius: 50%; background-size: cover; background-position: center; border: 2px solid var(--gold2); flex: none; }
+#bm-panel-toggle { position: fixed; z-index: 31; right: calc(var(--panel-w) + 8px); bottom: 12px; }
+body.panel-closed #bm-panel-toggle { right: 12px; }
+#bm-toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 40; background: rgba(20,15,8,.95); border: 1px solid var(--border); border-radius: 4px; padding: .4rem .8rem; color: var(--parch); font-size: 14px; display: none; max-width: 80vw; }
+#bm-toast.on { display: block; }
+#bm-gate { position: fixed; inset: 0; z-index: 50; background: #0a0805; display: none; align-items: center; justify-content: center; text-align: center; padding: 2rem; }
+#bm-gate.on { display: flex; }
+#bm-gate h1 { font-family: 'Cinzel Decorative', serif; color: var(--gold2); font-size: 22px; margin-bottom: .8rem; }
+#bm-gate a { color: var(--gold3); }
+
+/* ---- Update 78: holding screen + DM banner ---- */
+#bm-hold { position: fixed; left: 0; right: var(--panel-w); bottom: 0; z-index: 28; display: none; align-items: center; justify-content: center; text-align: center; padding: 2rem;
+  background: radial-gradient(ellipse at center, #2a1f10 0%, #0a0805 70%); }
+body.panel-closed #bm-hold { right: 0; }
+#bm-hold.on { display: flex; }
+#bm-hold .bm-hold-title { font-family: 'Cinzel Decorative', serif; color: var(--gold2); font-size: clamp(26px, 5vw, 52px); letter-spacing: 2px; text-shadow: 0 0 24px rgba(201,168,76,.35); }
+#bm-hold .bm-hold-rule { width: 180px; height: 1px; background: linear-gradient(90deg, transparent, var(--gold2), transparent); margin: 1rem auto; }
+#bm-hold .bm-hold-msg { font-style: italic; color: var(--parch3); font-size: clamp(16px, 2.4vw, 22px); }
+#bm-dm-banner { position: fixed; left: 0; right: var(--panel-w); z-index: 24; display: none; justify-content: center; align-items: center; gap: .6rem; padding: .3rem; background: rgba(122,26,26,.92); color: #fff; font-size: 14px; }
+body.panel-closed #bm-dm-banner { right: 0; }
+#bm-dm-banner.on { display: flex; }
+.bm-tool.gold-t { background: var(--gold); color: var(--ink); border-color: var(--gold2); }
+#bm-init .bm-tool { align-self: center; padding: .1rem .45rem; font-size: 12px; white-space: nowrap; }
+
+@media (max-width: 800px) {
+  :root { --panel-w: 100vw; }
+  body:not(.panel-closed) #bm-view, body:not(.panel-closed) #bm-init { display: none; }
+  #bm-panel-toggle { right: 12px !important; }
+}
+</style>
+</head>
+<body>
+
+<div id="bm-gate">
+  <div>
+    <h1>⚔ Battle Map</h1>
+    <p>Log in on the <a href="players.html">player site</a> first, then come back here.</p>
+  </div>
+</div>
+
+<div id="bm-top">
+  <span class="bm-title">⚔ BATTLE MAP</span>
+  <span class="bm-scene" id="bm-scene-name"></span>
+  <div class="bm-tools" id="bm-tools">
+    <button class="bm-tool on" data-tool="move" title="Move tokens, drag the map to pan (M)">✋ Move</button>
+    <button class="bm-tool" data-tool="ruler" title="Measure distance (R)">📏 Ruler</button>
+    <button class="bm-tool" data-tool="area" title="Place a spell area (A)">🔥 Area</button>
+    <span class="bm-tool-opts" id="bm-area-opts">
+      <select id="bm-area-shape">
+        <option value="circle">Sphere / circle (radius)</option>
+        <option value="cone">Cone</option>
+        <option value="line">Line (5 ft wide)</option>
+        <option value="cube">Cube</option>
+      </select>
+      <input id="bm-area-ft" type="number" min="5" step="5" value="20" style="width:4em"> ft
+    </span>
+    <button class="bm-tool" data-tool="ping" title="Ping a spot so everyone looks there (P, or double-click)">📍 Ping</button>
+    <button class="bm-tool dm" data-tool="reveal" data-dm="1" title="Paint squares the players can see">☀ Reveal</button>
+    <button class="bm-tool dm" data-tool="hide" data-dm="1" title="Paint squares back into fog">🌑 Fog</button>
+    <span class="bm-tool-opts" id="bm-brush-opts">
+      Brush <select id="bm-brush"><option value="1">1</option><option value="3" selected>3</option><option value="5">5</option></select>
+    </span>
+    <button class="bm-tool" id="bm-zoom-in" title="Zoom in">＋</button>
+    <button class="bm-tool" id="bm-zoom-out" title="Zoom out">－</button>
+    <button class="bm-tool" id="bm-zoom-fit" title="Fit map to screen">⤢</button>
+    <button class="bm-tool dm" id="bm-live-btn" style="display:none" title="Show or hide the map for players"></button>
+  </div>
+  <a class="bm-back" id="bm-back" href="players.html">← SITE</a>
+</div>
+
+<div id="bm-init"></div>
+
+<div id="bm-hold">
+  <div>
+    <div class="bm-hold-title">The Wayward Company</div>
+    <div class="bm-hold-rule"></div>
+    <div class="bm-hold-msg" id="bm-hold-msg">The DM is setting the scene…</div>
+  </div>
+</div>
+<div id="bm-dm-banner">🎭 Players are on the holding screen <button class="bm-btn gold sm" id="bm-banner-reveal">👁 Reveal to players</button></div>
+
+<div id="bm-view">
+  <div class="bm-layer" id="bm-imgwrap"><img id="bm-img" alt=""></div>
+  <canvas id="bm-under"></canvas>
+  <div class="bm-layer" id="bm-tokens"></div>
+  <canvas id="bm-over"></canvas>
+  <div id="bm-empty">No map yet. The DM picks one in the DM tab.</div>
+</div>
+
+<div id="bm-panel">
+  <div class="bm-tabs">
+    <button class="bm-tab on" data-pane="sheet">Sheet</button>
+    <button class="bm-tab" data-pane="token">Token</button>
+    <button class="bm-tab dm-only" data-pane="dm" id="bm-tab-dm" style="display:none">DM</button>
+  </div>
+  <div class="bm-pane on" id="bm-pane-sheet"></div>
+  <div class="bm-pane" id="bm-pane-token"></div>
+  <div class="bm-pane" id="bm-pane-dm"></div>
+</div>
+<button class="bm-btn gold" id="bm-panel-toggle" title="Show or hide the side panel">☰ Panel</button>
+
+<div id="bm-toast"></div>
+<div class="sheet-roll-toast" id="sheet-roll-toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="firebase-sync.js"></script>
+<script src="items-2024.js"></script>
+<script src="spells-2024.js"></script>
+<script src="sheet-data.js"></script>
+<script src="party-roster.js"></script>
+<script src="monsters-2024.js"></script>
+<script src="sheet-engine.js"></script>
+<script src="players-auth.js"></script>
+<script src="battlemap.js"></script>
+</body>
+</html>
